@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Sequence Shooting Game</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            font-family: 'sans-serif';
+        }
+        canvas {
+            border: 4px solid #333;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            background-color: #000;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container" class="relative">
+        <canvas id="gameCanvas"></canvas>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    canvas.width = 800;
+    canvas.height = 600;
+
+    // Game States
+    const STATE_INIT_MENU = 'INIT_MENU'; 
+    const STATE_TITLE_A = 'TITLE_A';
+    const STATE_TITLE_B = 'TITLE_B';
+    const STATE_PLAYING = 'PLAYING';
+    const STATE_RESULT = 'RESULT';
+    const STATE_DEBUG = 'DEBUG'; 
+    
+    let currentState = STATE_INIT_MENU;
+    let previousState = ''; 
+    let selectedRoute = ''; 
+    let selectedMode = 1;
+    let score = 0; 
+    let startTime = 0;
+    let pauseStartTime = 0; 
+    const TIME_LIMIT = 30; // 制限時間を30秒に変更
+
+    // High Scores
+    let highScores = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    let clearedModes = new Set();
+
+    // Starfield (モード3・4用)
+    let stars = [];
+    const STAR_COLORS = ['#FFFFFF', '#FF0000', '#00FF00', '#0000FF', '#FFFF00', '#FF00FF', '#00FFFF']; // 7色
+
+    function initStars() {
+        stars = [];
+        for (let i = 0; i < 120; i++) {
+            stars.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * canvas.height,
+                size: Math.random() * 2 + 1,
+                speed: Math.random() * 1.5 + 0.5,
+                brightness: Math.random() * Math.PI, 
+                blinkSpeed: 0.03 + Math.random() * 0.07,
+                color: STAR_COLORS[Math.floor(Math.random() * STAR_COLORS.length)]
+            });
+        }
+    }
+    initStars();
+
+    // Freeze management
+    let isFrozen = false;
+    let freezeStartTime = 0;
+    const FREEZE_DURATION = 1000; 
+
+    // Particles and Effects
+    let particles = [];
+    let isSpacePressed = false; 
+
+    // Assets
+    const imgRocket = new Image();
+    imgRocket.src = 'https://raw.githubusercontent.com/kono3478/sozai/main/roket.png';
+    const imgUfo = new Image();
+    imgUfo.src = 'https://raw.githubusercontent.com/kono3478/sozai/main/ufo.png';
+
+    const audioBgm = new Audio('https://raw.githubusercontent.com/kono3478/sozai/main/bgm2.mp3');
+    audioBgm.loop = true;
+    const audioShot = new Audio('https://raw.githubusercontent.com/kono3478/sozai/main/shot.mp3');
+    const audioExplosion = new Audio('https://raw.githubusercontent.com/kono3478/sozai/main/exploasion.mp3');
+    const audioExplosion2 = new Audio('https://raw.githubusercontent.com/kono3478/sozai/main/explosion2.mp3');
+
+    function playSound(audio) {
+        if (selectedMode === 4) {
+            audio.currentTime = 0;
+            audio.play().catch(e => {});
+        }
+    }
+
+    let player = { x: 400, y: 540, width: 40, height: 40, speed: 7 };
+    let bullets = [];
+    let enemies = [];
+    let keys = {};
+
+    window.addEventListener('keydown', (e) => {
+        keys[e.code] = true;
+        
+        if (e.code === 'Escape') {
+            if (currentState === STATE_DEBUG) {
+                currentState = previousState;
+                if (currentState === STATE_PLAYING) {
+                    const pausedDuration = Date.now() - pauseStartTime;
+                    startTime += pausedDuration;
+                }
+            } else {
+                previousState = currentState;
+                if (currentState === STATE_PLAYING) pauseStartTime = Date.now();
+                currentState = STATE_DEBUG;
+            }
+            return;
+        }
+
+        if (currentState === STATE_DEBUG) {
+            if (e.key === '0') {
+                audioBgm.pause();
+                currentState = STATE_INIT_MENU;
+                clearedModes.clear();
+                highScores = { 1: 0, 2: 0, 3: 0, 4: 0 };
+            } else if (['1', '2', '3', '4'].includes(e.key)) {
+                startGame(parseInt(e.key));
+            }
+            return;
+        }
+
+        if (currentState === STATE_INIT_MENU) {
+            if (e.key.toUpperCase() === 'A') { selectedRoute = 'A'; currentState = STATE_TITLE_A; }
+            if (e.key.toUpperCase() === 'B') { selectedRoute = 'B'; currentState = STATE_TITLE_B; }
+        } 
+        else if (currentState === STATE_TITLE_A) {
+            const num = parseInt(e.key);
+            if (num >= 1 && num <= 4) {
+                if (num === 1 || clearedModes.has(num - 1)) startGame(num);
+            }
+        }
+        else if (currentState === STATE_TITLE_B) {
+            const num = parseInt(e.key);
+            if (num >= 1 && num <= 4) {
+                if (num === 4 || clearedModes.has(num + 1)) startGame(num);
+            }
+        }
+        else if (currentState === STATE_RESULT) {
+            if (e.code === 'Enter') location.reload();
+        }
+        else if (currentState === STATE_PLAYING) {
+            if (e.code === 'Space' && !isFrozen) {
+                if (!isSpacePressed) {
+                    shoot();
+                    isSpacePressed = true;
+                }
+            }
+        }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        keys[e.code] = false;
+        if (e.code === 'Space') isSpacePressed = false; 
+    });
+
+    function startGame(mode) {
+        selectedMode = mode;
+        currentState = STATE_PLAYING;
+        score = 0; 
+        startTime = Date.now();
+        isFrozen = false;
+        bullets = [];
+        enemies = [];
+        particles = [];
+        player.x = 400;
+        
+        audioBgm.pause();
+        if (selectedMode === 4) {
+            audioBgm.currentTime = 0;
+            audioBgm.play().catch(e => {});
+        }
+
+        for(let i = 0; i < 6; i++) spawnEnemy();
+    }
+
+    function shoot() {
+        bullets.push({ x: player.x, y: player.y - 20, speed: 10 });
+        playSound(audioShot);
+    }
+
+    function spawnEnemy() {
+        enemies.push({
+            x: Math.random() * 760 + 20,
+            y: -Math.random() * 500,
+            width: 40, height: 40,
+            speed: 2 + Math.random() * 2
+        });
+    }
+
+    function createExplosion(x, y) {
+        const count = 40;
+        const colors = ['#ff4400', '#ffcc00', '#ffffff', '#ffaa00'];
+        for(let i = 0; i < count; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = 1 + Math.random() * 8;
+            particles.push({
+                x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+                life: 1.0, decay: 0.02 + Math.random() * 0.02,
+                size: 4 + Math.random() * 4, color: colors[Math.floor(Math.random() * colors.length)]
+            });
+        }
+        playSound(audioExplosion);
+    }
+
+    function update() {
+        // 星の更新
+        stars.forEach(s => {
+            s.y += s.speed;
+            s.brightness += s.blinkSpeed;
+            if (s.y > canvas.height) {
+                s.y = 0;
+                s.x = Math.random() * canvas.width;
+            }
+        });
+
+        if (currentState !== STATE_PLAYING) return;
+
+        const now = Date.now();
+        const elapsed = (now - startTime) / 1000;
+        
+        if (elapsed >= TIME_LIMIT) {
+            clearedModes.add(selectedMode);
+            audioBgm.pause();
+            
+            if (clearedModes.size === 4) {
+                currentState = STATE_RESULT;
+            } else {
+                currentState = (selectedRoute === 'A') ? STATE_TITLE_A : STATE_TITLE_B;
+            }
+            return;
+        }
+
+        particles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy;
+            if (selectedMode >= 3) p.vy += 0.05; 
+            p.life -= p.decay;
+            if (p.life <= 0) particles.splice(i, 1);
+        });
+
+        if (isFrozen) {
+            if (now - freezeStartTime >= FREEZE_DURATION) {
+                isFrozen = false;
+                resetFieldForRespawn();
+            }
+            return; 
+        }
+
+        if (keys['ArrowLeft'] && player.x > 20) player.x -= player.speed;
+        if (keys['ArrowRight'] && player.x < 780) player.x += player.speed;
+
+        bullets.forEach((b, i) => {
+            b.y -= b.speed;
+            if (b.y < 0) bullets.splice(i, 1);
+        });
+
+        enemies.forEach((e) => {
+            e.y += e.speed;
+            if (e.y > 600) { e.y = -40; e.x = Math.random() * 760 + 20; }
+
+            bullets.forEach((b, bi) => {
+                if (Math.abs(b.x - e.x) < 25 && Math.abs(b.y - e.y) < 25) {
+                    score += 10;
+                    if (score > highScores[selectedMode]) {
+                        highScores[selectedMode] = score;
+                    }
+                    if (selectedMode >= 3) createExplosion(e.x, e.y);
+                    bullets.splice(bi, 1);
+                    e.y = -40; e.x = Math.random() * 760 + 20;
+                }
+            });
+
+            if (Math.sqrt((player.x - e.x)**2 + (player.y - e.y)**2) < 35) {
+                isFrozen = true;
+                freezeStartTime = Date.now();
+                playSound(audioExplosion2);
+                if (selectedMode >= 3) createExplosion(player.x, player.y);
+            }
+        });
+    }
+
+    function resetFieldForRespawn() {
+        score = 0; 
+        player.x = 400;
+        enemies.forEach(e => { e.y = -Math.random() * 500; e.x = Math.random() * 760 + 20; });
+        bullets = [];
+    }
+
+    function draw() {
+        const now = Date.now();
+        // 背景色
+        ctx.fillStyle = (currentState === STATE_PLAYING && selectedMode >= 3 && isFrozen && Math.floor(now / 50) % 2 === 0) ? "red" : "black";
+        ctx.fillRect(0, 0, 800, 600);
+
+        // 星空描画 (モード3・4のみ、またはメニュー画面でも背景として出す)
+        if ((currentState === STATE_PLAYING && selectedMode >= 3) || currentState === STATE_INIT_MENU) {
+            stars.forEach(s => {
+                const alpha = 0.3 + (Math.abs(Math.sin(s.brightness)) * 0.7);
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = s.color;
+                ctx.beginPath();
+                ctx.fillRect(s.x - s.size/2, s.y - s.size/2, s.size, s.size);
+            });
+            ctx.globalAlpha = 1.0;
+        }
+
+        ctx.fillStyle = "white";
+        ctx.textAlign = "center";
+
+        if (currentState === STATE_INIT_MENU) {
+            // タイトル
+            ctx.font = "bold 45px Arial";
+            ctx.fillStyle = "#00ffff";
+            ctx.fillText("SPACE SHOOTER", 400, 100);
+
+            // ルール説明
+            ctx.fillStyle = "white";
+            ctx.font = "20px Arial";
+            ctx.fillText("【操作方法・ルール】", 400, 160);
+            ctx.font = "18px Arial";
+            ctx.fillText("・カーソルキーの左右キーで自機を移動", 400, 200);
+            ctx.fillText("・スペースキーで弾を発射", 400, 230);
+            ctx.fillText("・できるだけたくさんUFOを倒そう", 400, 260);
+            ctx.fillText("・制限時間内なら、何度でもやりなおせる", 400, 290);
+
+            // ルート選択
+            ctx.font = "bold 30px Arial";
+            ctx.fillStyle = "#ff00ff";
+            ctx.fillText("SELECT ROUTE", 400, 360);
+            
+            ctx.font = "25px Arial";
+            ctx.fillStyle = "#00ff00";
+            ctx.fillText("Press [A] : Route A (Mode 1 → 4)", 400, 420);
+            ctx.fillStyle = "#ff44ff";
+            ctx.fillText("Press [B] : Route B (Mode 4 → 1)", 400, 470);
+        } 
+        else if (currentState === STATE_TITLE_A) {
+            ctx.font = "bold 30px Arial";
+            ctx.fillText("TITLE A", 400, 150);
+            ctx.font = "20px Arial";
+            ctx.fillText("数字キーでモードを選択してください：", 400, 220);
+            for(let i=1; i<=4; i++) {
+                const available = (i === 1 || clearedModes.has(i - 1));
+                ctx.fillStyle = available ? (clearedModes.has(i) ? "#aaa" : "#00ff00") : "#444";
+                ctx.fillText(`モード ${i} ${clearedModes.has(i) ? "(CLEARED)" : ""}`, 400, 280 + (i-1)*50);
+            }
+        }
+        else if (currentState === STATE_TITLE_B) {
+            ctx.font = "bold 30px Arial";
+            ctx.fillText("TITLE B", 400, 150);
+            ctx.font = "20px Arial";
+            ctx.fillText("数字キーでモードを選択してください：", 400, 220);
+            const order = [4, 3, 2, 1];
+            order.forEach((m, idx) => {
+                const available = (m === 4 || clearedModes.has(m + 1));
+                ctx.fillStyle = available ? (clearedModes.has(m) ? "#aaa" : "#ff44ff") : "#444";
+                ctx.fillText(`モード ${m} ${clearedModes.has(m) ? "(CLEARED)" : ""}`, 400, 280 + idx*50);
+            });
+        }
+        else if (currentState === STATE_RESULT) {
+            ctx.font = "bold 40px Arial";
+            ctx.fillStyle = "gold";
+            ctx.fillText("FINAL RESULTS", 400, 150);
+            ctx.font = "25px Arial";
+            ctx.fillStyle = "white";
+            for(let i=1; i<=4; i++) {
+                ctx.fillText(`Mode ${i} High Score: ${highScores[i]}`, 400, 250 + (i-1)*50);
+            }
+            ctx.font = "20px Arial";
+            ctx.fillText("Press ENTER to Restart", 400, 500);
+        }
+        else if (currentState === STATE_DEBUG) {
+            ctx.fillStyle = "rgba(0, 0, 100, 0.8)";
+            ctx.fillRect(50, 50, 700, 500);
+            ctx.fillStyle = "white";
+            ctx.font = "bold 40px Arial";
+            ctx.fillText("裏メニュー", 400, 120);
+            ctx.font = "24px Arial";
+            ctx.fillText("0: 最初のタイトル画面に戻る", 400, 200);
+            ctx.fillText("1: モード 1 を開始", 400, 260);
+            ctx.fillText("2: モード 2 を開始", 400, 310);
+            ctx.fillText("3: モード 3 を開始", 400, 360);
+            ctx.fillText("4: モード 4 を開始", 400, 410);
+            ctx.font = "20px Arial";
+            ctx.fillStyle = "#aaa";
+            ctx.fillText("ESCキーで戻る", 400, 500);
+        }
+        else if (currentState === STATE_PLAYING) {
+            drawGameContent();
+        }
+
+        requestAnimationFrame(draw);
+        if (currentState !== STATE_DEBUG) update();
+    }
+
+    function drawGameContent() {
+        const now = Date.now();
+        const remaining = Math.max(0, Math.ceil(TIME_LIMIT - (now - startTime) / 1000));
+        
+        ctx.fillStyle = "white";
+        ctx.font = "20px Arial";
+        ctx.textAlign = "left";
+        ctx.fillText(`Score: ${score}`, 20, 30);
+        ctx.fillText(`High Score: ${highScores[selectedMode]}`, 20, 60); 
+        ctx.textAlign = "right";
+        ctx.fillText(`Time: ${remaining}s`, 780, 30);
+
+        if (isFrozen) {
+            ctx.textAlign = "center";
+            ctx.font = "bold 60px Arial";
+            ctx.fillText("CRASH!", 400, 300);
+        }
+
+        particles.forEach(p => {
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+        });
+        ctx.globalAlpha = 1.0;
+
+        ctx.fillStyle = "white";
+        bullets.forEach(b => {
+            ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI*2); ctx.fill();
+        });
+
+        if (selectedMode === 1) {
+            ctx.fillStyle = isFrozen ? "#888" : "#00ff00";
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y - 20);
+            ctx.lineTo(player.x - 20, player.y + 20);
+            ctx.lineTo(player.x + 20, player.y + 20);
+            ctx.closePath(); ctx.fill();
+
+            ctx.fillStyle = "#ff4444";
+            enemies.forEach(e => {
+                ctx.fillRect(e.x - 20, e.y - 20, 40, 40);
+                ctx.strokeStyle = "white"; ctx.strokeRect(e.x - 20, e.y - 20, 40, 40);
+            });
+        } else {
+            if (selectedMode >= 3 && !isFrozen) {
+                for(let i = 0; i < 4; i++) {
+                    ctx.fillStyle = Math.random() > 0.5 ? "#ffcc00" : "#ff4400";
+                    ctx.fillRect(player.x + (Math.random()-0.5)*12 - 2, player.y + 20 + Math.random()*20, 4, 4);
+                }
+            }
+            if (imgRocket.complete) {
+                ctx.save();
+                if (isFrozen) ctx.filter = 'grayscale(100%) brightness(50%)';
+                ctx.drawImage(imgRocket, player.x - 25, player.y - 25, 50, 50);
+                ctx.restore();
+            }
+            enemies.forEach(e => {
+                if (imgUfo.complete) ctx.drawImage(imgUfo, e.x - 25, e.y - 25, 50, 50);
+            });
+        }
+    }
+
+    draw();
+</script>
+</body>
+</html>
